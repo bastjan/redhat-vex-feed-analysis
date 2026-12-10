@@ -19,7 +19,7 @@ create table if not exists documents(
 	doc blob,
 	change_date TEXT,
 	delete_date TEXT,
-	id TEXT AS (json_extract(doc, '$.document.tracking.id')) STORED,
+	id TEXT AS (json_extract(doc, '$.document.tracking.id')) STORED unique,
 	aggregate_severity TEXT AS (json_extract(doc, '$.document.aggregate_severity.text')) STORED,
 	title TEXT AS (json_extract(doc, '$.document.title')) VIRTUAL
 ) strict
