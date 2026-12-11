@@ -17,21 +17,19 @@ go run .
 .open feed.db;
 
 SELECT
-  documents.id,
-  documents.title,
-  max(json_extract(scores.value, '$.cvss_v3.baseScore')) AS baseScore
-FROM documents,
-  json_each(json_extract(documents.doc, '$.vulnerabilities')) AS v,
-  json_each(json_extract(v.value, '$.scores')) AS scores,
-  json_each(json_extract(scores.value, '$.products')) AS scores_products
-WHERE
-  scores_products.value like 'openshift%'
-GROUP BY
-  documents.id, documents.title
-HAVING
-  max(json_extract(scores.value, '$.cvss_v3.baseScore')) > 9.0
-;
-
+  d.id,
+  d.title,
+  d.cvss3_base_score
+FROM documents AS d
+WHERE d.cvss3_base_score > 9.0
+  AND EXISTS (
+    SELECT 1
+    FROM jsonb_each(d.doc, '$.vulnerabilities') AS v,
+         jsonb_each(v.value, '$.scores') AS s,
+         jsonb_each(s.value, '$.products') AS p
+    WHERE p.value LIKE 'openshift%'
+  )
+ORDER BY +d.id;
 ```
 
 ## Random shit

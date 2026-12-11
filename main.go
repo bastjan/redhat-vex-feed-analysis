@@ -15,14 +15,17 @@ import (
 )
 
 var schema = `
-create table if not exists documents(
+create table documents(
 	doc blob,
+	id TEXT AS (doc ->> '$.document.tracking.id') STORED unique NOT NULL,
 	change_date TEXT,
 	delete_date TEXT,
-	id TEXT AS (json_extract(doc, '$.document.tracking.id')) STORED unique,
-	aggregate_severity TEXT AS (json_extract(doc, '$.document.aggregate_severity.text')) STORED,
-	title TEXT AS (json_extract(doc, '$.document.title')) VIRTUAL
-) strict
+	aggregate_severity TEXT,
+	cvss3_base_score REAL,
+	title TEXT AS (doc ->> '$.document.title') VIRTUAL
+) strict;
+create index idx_documents_aggregate_severity on documents(aggregate_severity);
+create index idx_documents_cvss3_base_score on documents(cvss3_base_score);
 `
 
 func main() {
@@ -61,6 +64,38 @@ func main() {
 	defer index.Close()
 
 	scanner := bufio.NewScanner(index)
+	insertStmt, err := db.Prepare(`
+WITH new_doc AS MATERIALIZED (
+  SELECT
+    jsonb(?) AS doc,
+    ? AS change_date,
+    ? AS delete_date
+)
+INSERT INTO documents (
+  doc,
+  change_date,
+  delete_date,
+  cvss3_base_score,
+  aggregate_severity
+)
+SELECT
+  doc,
+  change_date,
+  delete_date,
+  (
+    SELECT max(scores.value ->> '$.cvss_v3.baseScore')
+    FROM jsonb_each(new_doc.doc, '$.vulnerabilities') AS vulnerabilities
+    JOIN jsonb_each(vulnerabilities.value, '$.scores') AS scores
+  ) AS cvss3_base_score,
+  doc ->> '$.document.aggregate_severity.text' AS aggregate_severity
+FROM new_doc
+`)
+	if err != nil {
+		fmt.Println("Error preparing insert statement:", err)
+		return
+	}
+	defer insertStmt.Close()
+
 	for scanner.Scan() {
 		documentPath := scanner.Text()
 		data, err := os.ReadFile(filepath.Join("feed", documentPath))
@@ -68,11 +103,7 @@ func main() {
 			fmt.Println("Error reading file:", err)
 			return
 		}
-		if _, err := db.Exec("insert into documents(doc, change_date, delete_date) values(jsonb(?), ?, ?)",
-			data,
-			changes[documentPath],
-			deletions[documentPath],
-		); err != nil {
+		if _, err := insertStmt.Exec(data, changes[documentPath], deletions[documentPath]); err != nil {
 			fmt.Println("Error inserting document:", err)
 			return
 		}
