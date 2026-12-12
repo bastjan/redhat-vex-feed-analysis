@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"log"
 	"os"
 	"path/filepath"
+	"text/tabwriter"
 	"time"
 
 	_ "github.com/ncruces/go-sqlite3/driver"
@@ -21,10 +23,10 @@ var schema string
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Println("Error:", err)
+		log.Println("Error:", err)
 		os.Exit(1)
 	}
-	fmt.Println("Done.")
+	log.Println("Done.")
 }
 
 func run() error {
@@ -38,7 +40,95 @@ func run() error {
 		return fmt.Errorf("error initializing schema: %w", err)
 	}
 
-	return ingestFeed(db)
+	if err := ingestFeed(db); err != nil {
+		return fmt.Errorf("error ingesting feed: %w", err)
+	}
+
+	crit, err := findCriticalDocuments(db)
+	if err != nil {
+		return fmt.Errorf("error finding critical documents: %w", err)
+	}
+
+	if err := reportCriticalDocuments(db, crit); err != nil {
+		return fmt.Errorf("error reporting critical documents: %w", err)
+	}
+
+	return nil
+}
+
+type csvRecord struct {
+	ID                 string
+	Title              string
+	CVSS3BaseScore     float64
+	AggregateSeverity  string
+	InitialReleaseDate string
+}
+
+func reportCriticalDocuments(db *sql.DB, crit []csvRecord) error {
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "ID\tTitle\tCVSS v3\tSeverity\tInitial Release Date")
+
+	for _, r := range crit {
+		if err := inTx(db, func(tx *sql.Tx) error {
+			var reportedAt time.Time
+			if err := tx.QueryRow(`SELECT reported_at FROM report WHERE id = ?`, r.ID).Scan(&reportedAt); err != nil && err != sql.ErrNoRows {
+				return fmt.Errorf("error checking report: %w", err)
+			}
+			if reportedAt.IsZero() {
+				_, _ = fmt.Fprintf(w, "%s\t%s\t%.1f\t%s\t%s\n", r.ID, r.Title, r.CVSS3BaseScore, r.AggregateSeverity, r.InitialReleaseDate)
+				_, err := tx.Exec(`INSERT INTO report (id, reported_at) VALUES (?, ?)`, r.ID, time.Now())
+				if err != nil {
+					return fmt.Errorf("error inserting report: %w", err)
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return w.Flush()
+}
+
+func findCriticalDocuments(db *sql.DB) ([]csvRecord, error) {
+	rows, err := db.Query(`
+SELECT
+  d.id,
+  d.title,
+  d.cvss3_base_score,
+  d.aggregate_severity,
+  d.initial_release_date
+FROM documents AS d
+WHERE
+  (d.cvss3_base_score > 8.5 OR d.aggregate_severity = 'Critical') AND
+  EXISTS (
+    SELECT 1
+    FROM jsonb_each(d.doc, '$.vulnerabilities') AS v,
+         jsonb_each(v.value, '$.scores') AS s,
+         jsonb_each(s.value, '$.products') AS p
+    WHERE
+      p.value LIKE 'openshift-5.%' OR
+      p.value LIKE 'openshift-4.22%' OR
+      p.value LIKE 'openshift-4.23%'
+  )
+ORDER BY +d.initial_release_date;
+`)
+	if err != nil {
+		return nil, fmt.Errorf("error querying critical documents: %w", err)
+	}
+
+	var v []csvRecord
+	for rows.Next() {
+		var r csvRecord
+		if err := rows.Scan(&r.ID, &r.Title, &r.CVSS3BaseScore, &r.AggregateSeverity, &r.InitialReleaseDate); err != nil {
+			return nil, fmt.Errorf("error scanning row: %w", err)
+		}
+		v = append(v, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating rows: %w", err)
+	}
+
+	return v, nil
 }
 
 func ingestFeed(db *sql.DB) error {
@@ -47,9 +137,9 @@ func ingestFeed(db *sql.DB) error {
 		return fmt.Errorf("error querying most recent change date: %w", err)
 	}
 	if mostRecentChangeInDatabase.IsZero() {
-		fmt.Println("No documents in database yet.")
+		log.Println("No documents in database yet.")
 	} else {
-		fmt.Println("Most recent change in database:", mostRecentChangeInDatabase)
+		log.Println("Most recent change in database:", mostRecentChangeInDatabase)
 	}
 
 	deletions := make(map[string]time.Time)
@@ -60,7 +150,7 @@ func ingestFeed(db *sql.DB) error {
 		deletions[record.path] = record.timestamp
 	}
 
-	fmt.Println("Ingesting documents ...")
+	log.Println("Ingesting documents ...")
 	insertStmt, err := db.Prepare(`
 WITH new_doc AS MATERIALIZED (
   SELECT
@@ -131,7 +221,7 @@ func ensureSchema(db *sql.DB, schema string) error {
 			return fmt.Errorf("error checking meta table existence: %w", err)
 		}
 		if !metaExists {
-			fmt.Println("Initializing schema ...")
+			log.Println("Initializing schema ...")
 			if _, err := tx.Exec(schema); err != nil {
 				return fmt.Errorf("error creating schema: %w", err)
 			}
@@ -184,12 +274,12 @@ func readCSVWithTimestamps(filePath string) iter.Seq2[timestampRecord, error] {
 				return
 			}
 			if len(record) != 2 {
-				fmt.Println("Skipped record, unexpected row count", record)
+				log.Println("Skipped record, unexpected row count", record)
 				continue
 			}
 			timestamp, err := time.Parse(time.RFC3339, record[1])
 			if err != nil {
-				fmt.Println("Skipped record, invalid timestamp", record)
+				log.Println("Skipped record, invalid timestamp", record)
 				continue
 			}
 			if !yield(timestampRecord{path: record[0], timestamp: timestamp}, nil) {

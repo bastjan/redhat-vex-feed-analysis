@@ -1,2 +1,3 @@
-feed/
-feed.db
+feed*/
+feed.db*
+.env
