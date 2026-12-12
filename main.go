@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha1"
 	"database/sql"
+	_ "embed"
 	"encoding/csv"
 	"errors"
 	"fmt"
@@ -15,25 +16,8 @@ import (
 	_ "github.com/ncruces/go-sqlite3/driver"
 )
 
-var schema = `
-create table documents(
-	doc blob,
-	id TEXT AS (doc ->> '$.document.tracking.id') STORED unique NOT NULL,
-	change_date TEXT NOT NULL,
-	delete_date TEXT,
-	aggregate_severity TEXT,
-	cvss3_base_score REAL,
-	title TEXT AS (doc ->> '$.document.title') VIRTUAL
-) strict;
-create index idx_documents_aggregate_severity on documents(aggregate_severity);
-create index idx_documents_cvss3_base_score on documents(cvss3_base_score);
-create index idx_documents_unixepoch_change_date on documents(unixepoch(change_date));
-
-create table meta(
-	key TEXT,
-	value ANY
-) strict;
-`
+//go:embed schema.sql
+var schema string
 
 func main() {
 	if err := run(); err != nil {
@@ -54,6 +38,10 @@ func run() error {
 		return fmt.Errorf("error initializing schema: %w", err)
 	}
 
+	return ingestFeed(db)
+}
+
+func ingestFeed(db *sql.DB) error {
 	var mostRecentChangeInDatabase time.Time
 	if err := db.QueryRow(`SELECT change_date FROM documents ORDER BY unixepoch(change_date) DESC LIMIT 1`).Scan(&mostRecentChangeInDatabase); err != nil && err != sql.ErrNoRows {
 		return fmt.Errorf("error querying most recent change date: %w", err)
