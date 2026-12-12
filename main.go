@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha1"
 	"database/sql"
 	_ "embed"
@@ -12,7 +13,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"text/tabwriter"
+	"redhatvexfeed/rocketchat"
 	"time"
 
 	_ "github.com/ncruces/go-sqlite3/driver"
@@ -65,7 +66,17 @@ type csvRecord struct {
 }
 
 func reportCriticalDocuments(db *sql.DB, crit []csvRecord) error {
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	var rcc *rocketchat.Client
+	if os.Getenv("ROCKETCHAT_BASE_URL") != "" {
+		rcc = &rocketchat.Client{
+			BaseURL:   os.Getenv("ROCKETCHAT_BASE_URL"),
+			AuthToken: os.Getenv("ROCKETCHAT_AUTH_TOKEN"),
+			UserID:    os.Getenv("ROCKETCHAT_USER_ID"),
+		}
+	}
+	roomID := os.Getenv("ROCKETCHAT_ROOM_ID")
+
+	w := os.Stdout
 	_, _ = fmt.Fprintln(w, "ID\tTitle\tCVSS v3\tSeverity\tInitial Release Date")
 
 	for _, r := range crit {
@@ -76,6 +87,12 @@ func reportCriticalDocuments(db *sql.DB, crit []csvRecord) error {
 			}
 			if reportedAt.IsZero() {
 				_, _ = fmt.Fprintf(w, "%s\t%s\t%.1f\t%s\t%s\n", r.ID, r.Title, r.CVSS3BaseScore, r.AggregateSeverity, r.InitialReleaseDate)
+				if rcc != nil {
+					if err := rcc.SendMessage(context.TODO(), roomID, formatMessage(r)); err != nil {
+						return fmt.Errorf("error sending Rocket.Chat message: %w", err)
+					}
+					time.Sleep(1 * time.Second)
+				}
 				_, err := tx.Exec(`INSERT INTO report (id, reported_at) VALUES (?, ?)`, r.ID, time.Now())
 				if err != nil {
 					return fmt.Errorf("error inserting report: %w", err)
@@ -86,7 +103,15 @@ func reportCriticalDocuments(db *sql.DB, crit []csvRecord) error {
 			return err
 		}
 	}
-	return w.Flush()
+	return nil
+}
+
+func formatMessage(r csvRecord) string {
+	emoji := "⚠️"
+	if r.CVSS3BaseScore > 9.5 || r.AggregateSeverity == "Critical" {
+		emoji = "🚨"
+	}
+	return fmt.Sprintf("%s [%s: %s](%s)\n\nCVSS v3: *%.1f*, RedHat Severity: *%s*, Initial release: %s", emoji, r.ID, r.Title, "https://access.redhat.com/security/cve/"+r.ID, r.CVSS3BaseScore, r.AggregateSeverity, r.InitialReleaseDate)
 }
 
 func findCriticalDocuments(db *sql.DB) ([]csvRecord, error) {
