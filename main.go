@@ -1,13 +1,13 @@
 package main
 
 import (
-	"bufio"
 	"crypto/sha1"
 	"database/sql"
 	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"os"
 	"path/filepath"
 	"time"
@@ -64,20 +64,13 @@ func run() error {
 		fmt.Println("Most recent change in database:", mostRecentChangeInDatabase)
 	}
 
-	changes, err := readCSVWithTimestamps("feed/changes.csv")
-	if err != nil {
-		return fmt.Errorf("error reading changes CSV: %w", err)
+	deletions := make(map[string]time.Time)
+	for record, err := range readCSVWithTimestamps("feed/deletions.csv") {
+		if err != nil {
+			return fmt.Errorf("error reading deletes CSV: %w", err)
+		}
+		deletions[record.path] = record.timestamp
 	}
-	deletions, err := readCSVWithTimestamps("feed/deletions.csv")
-	if err != nil {
-		return fmt.Errorf("error reading deletes CSV: %w", err)
-	}
-
-	index, err := os.Open("feed/index.txt")
-	if err != nil {
-		return fmt.Errorf("error opening index file: %w", err)
-	}
-	defer index.Close()
 
 	fmt.Println("Ingesting documents ...")
 	insertStmt, err := db.Prepare(`
@@ -105,27 +98,36 @@ SELECT
   ) AS cvss3_base_score,
   doc ->> '$.document.aggregate_severity.text' AS aggregate_severity
 FROM new_doc
+WHERE true
+ON CONFLICT (id) DO UPDATE SET
+  doc = excluded.doc,
+  change_date = excluded.change_date,
+  delete_date = excluded.delete_date,
+  cvss3_base_score = excluded.cvss3_base_score,
+  aggregate_severity = excluded.aggregate_severity
 `)
 	if err != nil {
 		return fmt.Errorf("error preparing insert statement: %w", err)
 	}
 	defer insertStmt.Close()
 
-	scanner := bufio.NewScanner(index)
-	for scanner.Scan() {
-		documentPath := scanner.Text()
-		data, err := os.ReadFile(filepath.Join("feed", documentPath))
+	for record, err := range readCSVWithTimestamps("feed/changes.csv") {
+		if err != nil {
+			return fmt.Errorf("error reading changes CSV: %w", err)
+		}
+		if !record.timestamp.After(mostRecentChangeInDatabase) {
+			continue
+		}
+
+		data, err := os.ReadFile(filepath.Join("feed", record.path))
 		if err != nil {
 			return fmt.Errorf("error reading file: %w", err)
 		}
-		if _, err := insertStmt.Exec(data, nilIfZero(changes[documentPath]), nilIfZero(deletions[documentPath])); err != nil {
+		if _, err := insertStmt.Exec(data, nilIfZero(record.timestamp), nilIfZero(deletions[record.path])); err != nil {
 			return fmt.Errorf("error inserting document: %w", err)
 		}
 	}
 
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("error scanning index file: %w", err)
-	}
 	return nil
 }
 
@@ -165,36 +167,44 @@ func nilIfZero(t time.Time) *time.Time {
 	return &t
 }
 
-func readCSVWithTimestamps(filePath string) (map[string]time.Time, error) {
-	timestamps := make(map[string]time.Time)
-	file, err := os.Open(filePath)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
+type timestampRecord struct {
+	path      string
+	timestamp time.Time
+}
 
-	scanner := csv.NewReader(file)
-	scanner.ReuseRecord = true
-	for {
-		record, err := scanner.Read()
+func readCSVWithTimestamps(filePath string) iter.Seq2[timestampRecord, error] {
+	return func(yield func(timestampRecord, error) bool) {
+		file, err := os.Open(filePath)
 		if err != nil {
-			if err == io.EOF {
-				break
+			yield(timestampRecord{}, err)
+			return
+		}
+		defer file.Close()
+
+		scanner := csv.NewReader(file)
+		scanner.ReuseRecord = true
+		for {
+			record, err := scanner.Read()
+			if err != nil {
+				if err != io.EOF {
+					yield(timestampRecord{}, err)
+				}
+				return
 			}
-			return nil, err
+			if len(record) != 2 {
+				fmt.Println("Skipped record, unexpected row count", record)
+				continue
+			}
+			timestamp, err := time.Parse(time.RFC3339, record[1])
+			if err != nil {
+				fmt.Println("Skipped record, invalid timestamp", record)
+				continue
+			}
+			if !yield(timestampRecord{path: record[0], timestamp: timestamp}, nil) {
+				return
+			}
 		}
-		if len(record) != 2 {
-			fmt.Println("Skipped record, unexpected row count", record)
-			continue
-		}
-		timestamp, err := time.Parse(time.RFC3339, record[1])
-		if err != nil {
-			fmt.Println("Skipped record, invalid timestamp", record)
-			continue
-		}
-		timestamps[record[0]] = timestamp
 	}
-	return timestamps, nil
 }
 
 func inTx(db interface{ Begin() (*sql.Tx, error) }, fn func(*sql.Tx) error) error {
