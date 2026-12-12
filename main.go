@@ -116,6 +116,10 @@ ON CONFLICT (id) DO UPDATE SET
 		}
 	}
 
+	if _, err := db.Exec("ANALYZE"); err != nil {
+		return fmt.Errorf("error analyzing database: %w", err)
+	}
+
 	return nil
 }
 
