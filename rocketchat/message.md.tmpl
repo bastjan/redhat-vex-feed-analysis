@@ -1,0 +1,7 @@
+{{ $year := index (splitList "-" .ID) 1 -}}
+
+{{if or (gt .CVSS3BaseScore 9.5) (eq .AggregateSeverity "Critical")}}🚨{{else}}⚠️{{end}} *{{.ID}}: {{.Title}}*
+
+CVSS v3: *{{printf "%.1f" .CVSS3BaseScore}}*, RedHat Severity: *{{.AggregateSeverity}}*, Initial release: {{.InitialReleaseDate}}
+
+[RedHat](https://access.redhat.com/security/cve/{{.ID}}) | [NVD](https://nvd.nist.gov/vuln/detail/{{.ID}}) | [VEX](https://security.access.redhat.com/data/csaf/v2/vex-feed/{{$year}}/{{.ID | lower}}.json)

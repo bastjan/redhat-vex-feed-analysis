@@ -88,7 +88,11 @@ func reportCriticalDocuments(db *sql.DB, crit []csvRecord) error {
 			if reportedAt.IsZero() {
 				_, _ = fmt.Fprintf(w, "%s\t%s\t%.1f\t%s\t%s\n", r.ID, r.Title, r.CVSS3BaseScore, r.AggregateSeverity, r.InitialReleaseDate)
 				if rcc != nil {
-					if err := rcc.SendMessage(context.TODO(), roomID, formatMessage(r)); err != nil {
+					message, err := rocketchat.Message(rocketchat.MessageData(r))
+					if err != nil {
+						return fmt.Errorf("error formatting Rocket.Chat message: %w", err)
+					}
+					if err := rcc.SendMessage(context.TODO(), roomID, message); err != nil {
 						return fmt.Errorf("error sending Rocket.Chat message: %w", err)
 					}
 					time.Sleep(1 * time.Second)
@@ -106,14 +110,6 @@ func reportCriticalDocuments(db *sql.DB, crit []csvRecord) error {
 	return nil
 }
 
-func formatMessage(r csvRecord) string {
-	emoji := "⚠️"
-	if r.CVSS3BaseScore > 9.5 || r.AggregateSeverity == "Critical" {
-		emoji = "🚨"
-	}
-	return fmt.Sprintf("%s [%s: %s](%s)\n\nCVSS v3: *%.1f*, RedHat Severity: *%s*, Initial release: %s", emoji, r.ID, r.Title, "https://access.redhat.com/security/cve/"+r.ID, r.CVSS3BaseScore, r.AggregateSeverity, r.InitialReleaseDate)
-}
-
 func findCriticalDocuments(db *sql.DB) ([]csvRecord, error) {
 	rows, err := db.Query(`
 SELECT
@@ -125,6 +121,8 @@ SELECT
 FROM documents AS d
 WHERE
   (d.cvss3_base_score > 8.5 OR d.aggregate_severity = 'Critical') AND
+	d.delete_date IS NULL AND
+	d.initial_release_date > ? AND
   EXISTS (
     SELECT 1
     FROM jsonb_each(d.doc, '$.vulnerabilities') AS v,
@@ -136,7 +134,7 @@ WHERE
       p.value LIKE 'openshift-4.23%'
   )
 ORDER BY +d.initial_release_date;
-`)
+`, time.Now().Add(-time.Hour*24*90))
 	if err != nil {
 		return nil, fmt.Errorf("error querying critical documents: %w", err)
 	}
