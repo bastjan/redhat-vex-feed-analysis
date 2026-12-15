@@ -246,6 +246,10 @@ ON CONFLICT (id) DO UPDATE SET
 		}
 		changes = append(changes, record)
 	}
+	if len(changes) > 0 {
+		newestChange := changes[0]
+		log.Printf("Ingesting %d records up to %s", len(changes), newestChange.timestamp.Format(time.RFC3339))
+	}
 
 	for _, record := range slices.Backward(changes) {
 		file, err := fetcher.Fetch(record.path)
