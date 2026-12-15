@@ -12,8 +12,10 @@ import (
 	"iter"
 	"log"
 	"os"
-	"path/filepath"
+	"redhatvexfeed/fetch"
 	"redhatvexfeed/rocketchat"
+	"slices"
+	"strings"
 	"time"
 
 	_ "github.com/ncruces/go-sqlite3/driver"
@@ -23,14 +25,18 @@ import (
 var schema string
 
 func main() {
-	if err := run(); err != nil {
+	if len(os.Args) < 2 {
+		log.Println("Usage: vex-feed <dir>|<url>")
+		os.Exit(1)
+	}
+	if err := run(os.Args[1]); err != nil {
 		log.Println("Error:", err)
 		os.Exit(1)
 	}
 	log.Println("Done.")
 }
 
-func run() error {
+func run(feed string) error {
 	db, err := sql.Open("sqlite3", "file:feed.db")
 	if err != nil {
 		return fmt.Errorf("error opening database: %w", err)
@@ -41,7 +47,15 @@ func run() error {
 		return fmt.Errorf("error initializing schema: %w", err)
 	}
 
-	if err := ingestFeed(db); err != nil {
+	var fetcher fetch.Fetcher
+	switch {
+	case strings.HasPrefix(feed, "http://"), strings.HasPrefix(feed, "https://"):
+		fetcher = fetch.NewHTTPFetcher(feed)
+	default:
+		fetcher = fetch.NewDirFetcher(feed)
+	}
+
+	if err := ingestFeed(db, fetcher); err != nil {
 		return fmt.Errorf("error ingesting feed: %w", err)
 	}
 
@@ -154,7 +168,7 @@ ORDER BY +d.initial_release_date;
 	return v, nil
 }
 
-func ingestFeed(db *sql.DB) error {
+func ingestFeed(db *sql.DB, fetcher fetch.Fetcher) error {
 	var mostRecentChangeInDatabase time.Time
 	if err := db.QueryRow(`SELECT change_date FROM documents ORDER BY unixepoch(change_date) DESC LIMIT 1`).Scan(&mostRecentChangeInDatabase); err != nil && err != sql.ErrNoRows {
 		return fmt.Errorf("error querying most recent change date: %w", err)
@@ -166,7 +180,7 @@ func ingestFeed(db *sql.DB) error {
 	}
 
 	deletions := make(map[string]time.Time)
-	for record, err := range readCSVWithTimestamps("feed/deletions.csv") {
+	for record, err := range readCSVWithTimestamps(fetcher, "deletions.csv") {
 		if err != nil {
 			return fmt.Errorf("error reading deletes CSV: %w", err)
 		}
@@ -212,15 +226,24 @@ ON CONFLICT (id) DO UPDATE SET
 	}
 	defer insertStmt.Close()
 
-	for record, err := range readCSVWithTimestamps("feed/changes.csv") {
+	changes := make([]timestampRecord, 0)
+	for record, err := range readCSVWithTimestamps(fetcher, "changes.csv") {
 		if err != nil {
 			return fmt.Errorf("error reading changes CSV: %w", err)
 		}
-		if !record.timestamp.After(mostRecentChangeInDatabase) {
-			continue
+		if record.timestamp.Before(mostRecentChangeInDatabase) {
+			break
 		}
+		changes = append(changes, record)
+	}
 
-		data, err := os.ReadFile(filepath.Join("feed", record.path))
+	for _, record := range slices.Backward(changes) {
+		file, err := fetcher.Fetch(record.path)
+		if err != nil {
+			return fmt.Errorf("error reading file: %w", err)
+		}
+		defer file.Close()
+		data, err := io.ReadAll(file)
 		if err != nil {
 			return fmt.Errorf("error reading file: %w", err)
 		}
@@ -277,9 +300,9 @@ type timestampRecord struct {
 	timestamp time.Time
 }
 
-func readCSVWithTimestamps(filePath string) iter.Seq2[timestampRecord, error] {
+func readCSVWithTimestamps(fetcher fetch.Fetcher, filePath string) iter.Seq2[timestampRecord, error] {
 	return func(yield func(timestampRecord, error) bool) {
-		file, err := os.Open(filePath)
+		file, err := fetcher.Fetch(filePath)
 		if err != nil {
 			yield(timestampRecord{}, err)
 			return
