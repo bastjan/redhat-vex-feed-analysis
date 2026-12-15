@@ -19,6 +19,7 @@ import (
 	"time"
 
 	_ "github.com/ncruces/go-sqlite3/driver"
+	"golang.org/x/sync/errgroup"
 )
 
 //go:embed schema.sql
@@ -179,14 +180,14 @@ ORDER BY +d.initial_release_date;
 }
 
 func ingestFeed(db *sql.DB, fetcher fetch.Fetcher) error {
-	var mostRecentChangeInDatabase time.Time
-	if err := db.QueryRow(`SELECT change_date FROM documents ORDER BY unixepoch(change_date) DESC LIMIT 1`).Scan(&mostRecentChangeInDatabase); err != nil && err != sql.ErrNoRows {
+	var ingestCheckpoint time.Time
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'ingest_checkpoint'`).Scan(&ingestCheckpoint); err != nil && err != sql.ErrNoRows {
 		return fmt.Errorf("error querying most recent change date: %w", err)
 	}
-	if mostRecentChangeInDatabase.IsZero() {
-		log.Println("No documents in database yet.")
+	if ingestCheckpoint.IsZero() {
+		log.Println("No ingestion checkpoint found.")
 	} else {
-		log.Println("Most recent change in database:", mostRecentChangeInDatabase)
+		log.Println("Ingestion checkpoint:", ingestCheckpoint)
 	}
 
 	deletions := make(map[string]time.Time)
@@ -241,7 +242,7 @@ ON CONFLICT (id) DO UPDATE SET
 		if err != nil {
 			return fmt.Errorf("error reading changes CSV: %w", err)
 		}
-		if record.timestamp.Before(mostRecentChangeInDatabase) {
+		if record.timestamp.Before(ingestCheckpoint) {
 			break
 		}
 		changes = append(changes, record)
@@ -251,18 +252,39 @@ ON CONFLICT (id) DO UPDATE SET
 		log.Printf("Ingesting %d records up to %s", len(changes), newestChange.timestamp.Format(time.RFC3339))
 	}
 
-	for _, record := range slices.Backward(changes) {
-		file, err := fetcher.Fetch(record.path)
-		if err != nil {
-			return fmt.Errorf("error reading file: %w", err)
+	slices.Reverse(changes)
+	for records := range slices.Chunk(changes, 50) {
+		var eg errgroup.Group
+		eg.SetLimit(10)
+		for _, record := range records {
+			eg.Go(func() error {
+				file, err := fetcher.Fetch(record.path)
+				if err != nil {
+					return fmt.Errorf("error reading file: %w", err)
+				}
+				defer file.Close()
+				data, err := io.ReadAll(file)
+				if err != nil {
+					return fmt.Errorf("error reading file: %w", err)
+				}
+				if _, err := insertStmt.Exec(data, nilIfZero(record.timestamp), nilIfZero(deletions[record.path])); err != nil {
+					return fmt.Errorf("error inserting document: %w", err)
+				}
+				return nil
+			})
 		}
-		defer file.Close()
-		data, err := io.ReadAll(file)
-		if err != nil {
-			return fmt.Errorf("error reading file: %w", err)
+		if err := eg.Wait(); err != nil {
+			return err
 		}
-		if _, err := insertStmt.Exec(data, nilIfZero(record.timestamp), nilIfZero(deletions[record.path])); err != nil {
-			return fmt.Errorf("error inserting document: %w", err)
+		var newestTimestamp time.Time
+		for _, record := range records {
+			if record.timestamp.After(newestTimestamp) {
+				newestTimestamp = record.timestamp
+			}
+		}
+		log.Printf("Updating ingest checkpoint to %s", newestTimestamp.Format(time.RFC3339))
+		if _, err := db.Exec("INSERT INTO meta(key, value) VALUES (?, datetime(?)) ON CONFLICT(key) DO UPDATE SET value = datetime(?)", "ingest_checkpoint", newestTimestamp, newestTimestamp); err != nil {
+			return fmt.Errorf("error updating ingest checkpoint: %w", err)
 		}
 	}
 

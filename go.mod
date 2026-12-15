@@ -5,6 +5,7 @@ go 1.27.5
 require (
 	github.com/Masterminds/sprig/v3 v3.3.0
 	github.com/ncruces/go-sqlite3 v0.39.0
+	golang.org/x/sync v0.25.0
 )
 
 require (
