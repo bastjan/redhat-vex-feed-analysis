@@ -135,17 +135,27 @@ SELECT
 FROM documents AS d
 WHERE
   (d.cvss3_base_score > 8.5 OR d.aggregate_severity = 'Critical') AND
-	d.delete_date IS NULL AND
-	d.initial_release_date > ? AND
-  EXISTS (
-    SELECT 1
-    FROM jsonb_each(d.doc, '$.vulnerabilities') AS v,
-         jsonb_each(v.value, '$.scores') AS s,
-         jsonb_each(s.value, '$.products') AS p
-    WHERE
-      p.value LIKE 'openshift-5.%' OR
-      p.value LIKE 'openshift-4.22%' OR
-      p.value LIKE 'openshift-4.23%'
+  d.delete_date IS NULL AND
+  d.initial_release_date > ? AND
+  (
+    EXISTS (
+        SELECT 1
+        FROM jsonb_each(d.doc, '$.vulnerabilities') AS v,
+            jsonb_each(v.value, '$.product_status.fixed') AS p
+        WHERE
+          p.value LIKE 'openshift-5.%' OR
+          p.value LIKE 'openshift-4.22%' OR
+          p.value LIKE 'openshift-4.23%'
+    ) OR
+    EXISTS (
+      SELECT 1
+      FROM jsonb_each(d.doc, '$.vulnerabilities') AS v,
+          jsonb_each(v.value, '$.product_status.known_affected') AS p
+      WHERE
+        p.value LIKE 'openshift-5.%' OR
+        p.value LIKE 'openshift-4.22%' OR
+        p.value LIKE 'openshift-4.23%'
+    )
   )
 ORDER BY +d.initial_release_date;
 `, time.Now().Add(-time.Hour*24*90))
