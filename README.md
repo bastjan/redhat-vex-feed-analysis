@@ -11,6 +11,16 @@ unzstd < csaf_vex_*.tar.zst| tar x -C feed
 go run .
 ```
 
+## Automated ingestion (Kubernetes)
+
+Apply [k8s/cronjob.yaml](k8s/cronjob.yaml) to create a CronJob that ingests the Red Hat VEX feed at 07:00 and 13:00 Europe/Zurich time, Monday through Friday. It uses the `ghcr.io/bastjan/redhat-vex-feed-analysis:main` image and stores the SQLite database on a 50 Gi persistent volume claim.
+
+```bash
+kubectl apply -f k8s/cronjob.yaml
+```
+
+The cluster must have a default StorageClass capable of provisioning a `ReadWriteOnce` volume. Ensure the GHCR package is pullable by the cluster, or configure an image pull secret on the CronJob pod template.
+
 ## Get all documents with a CVSS v3 baseScore greater than 9.0
 
 ```sql
