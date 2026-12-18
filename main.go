@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"encoding/csv"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"iter"
@@ -26,19 +27,21 @@ import (
 var schema string
 
 func main() {
-	if len(os.Args) < 2 {
+	dbFile := flag.String("db", "feed.db", "path to the SQLite database file")
+	flag.Parse()
+	if flag.NArg() < 1 {
 		log.Println("Usage: vex-feed <dir>|<url>")
 		os.Exit(1)
 	}
-	if err := run(os.Args[1]); err != nil {
+	if err := run(flag.Arg(0), *dbFile); err != nil {
 		log.Println("Error:", err)
 		os.Exit(1)
 	}
 	log.Println("Done.")
 }
 
-func run(feed string) error {
-	db, err := sql.Open("sqlite3", "file:feed.db")
+func run(feed string, dbFile string) error {
+	db, err := sql.Open("sqlite3", fmt.Sprintf("file:%s", dbFile))
 	if err != nil {
 		return fmt.Errorf("error opening database: %w", err)
 	}
