@@ -1,7 +1,8 @@
 {{ $year := index (splitList "-" .ID) 1 -}}
+{{ $vexURL := printf "https://security.access.redhat.com/data/csaf/v2/vex-feed/%s/%s.json" $year (lower .ID) }}
 
 {{if or (gt .CVSS3BaseScore 9.5) (eq .AggregateSeverity "Critical")}}🚨{{else}}⚠️{{end}} *{{.ID}}: {{.Title}}*
 
 CVSS v3: *{{printf "%.1f" .CVSS3BaseScore}}*, RedHat Severity: *{{.AggregateSeverity}}*, Initial release: {{.InitialReleaseDate}}
 
-[RedHat](https://access.redhat.com/security/cve/{{.ID}}) | [NVD](https://nvd.nist.gov/vuln/detail/{{.ID}}) | [VEX](https://security.access.redhat.com/data/csaf/v2/vex-feed/{{$year}}/{{.ID | lower}}.json)
+[RedHat](https://access.redhat.com/security/cve/{{.ID}}) | [NVD](https://nvd.nist.gov/vuln/detail/{{.ID}}) | [VEX]({{printf "https://vexview.apps.c-managed-talos-lab-rma-0.vshnmanaged.net/?url=%s" $vexURL}})
