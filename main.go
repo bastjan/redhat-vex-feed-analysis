@@ -85,14 +85,12 @@ type csvRecord struct {
 
 func reportCriticalDocuments(db *sql.DB, crit []csvRecord) error {
 	var rcc *rocketchat.Client
-	if os.Getenv("ROCKETCHAT_BASE_URL") != "" {
+	if base := os.Getenv("ROCKETCHAT_BASE_URL"); base != "" {
 		rcc = &rocketchat.Client{
-			BaseURL:   os.Getenv("ROCKETCHAT_BASE_URL"),
-			AuthToken: os.Getenv("ROCKETCHAT_AUTH_TOKEN"),
-			UserID:    os.Getenv("ROCKETCHAT_USER_ID"),
+			BaseURL:   base,
+			HookToken: os.Getenv("ROCKETCHAT_HOOK_TOKEN"),
 		}
 	}
-	roomID := os.Getenv("ROCKETCHAT_ROOM_ID")
 
 	w := os.Stdout
 	_, _ = fmt.Fprintln(w, "ID\tTitle\tCVSS v3\tSeverity\tInitial Release Date")
@@ -110,7 +108,7 @@ func reportCriticalDocuments(db *sql.DB, crit []csvRecord) error {
 					if err != nil {
 						return fmt.Errorf("error formatting Rocket.Chat message: %w", err)
 					}
-					if err := rcc.SendMessage(context.TODO(), roomID, message); err != nil {
+					if err := rcc.SendMessage(context.TODO(), message); err != nil {
 						return fmt.Errorf("error sending Rocket.Chat message: %w", err)
 					}
 					time.Sleep(1 * time.Second)

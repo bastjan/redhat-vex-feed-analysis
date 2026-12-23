@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 )
 
 type Client struct {
@@ -14,39 +15,29 @@ type Client struct {
 
 	HTTPClient *http.Client
 
-	AuthToken string
-	UserID    string
+	HookToken string
 }
 
 type message struct {
-	Message struct {
-		Rid string `json:"rid"`
-		Msg string `json:"msg"`
-	} `json:"message"`
+	Text string `json:"text"`
 }
 
-func (c Client) SendMessage(ctx context.Context, room, msg string) error {
-	msgData := message{}
-	msgData.Message.Rid = room
-	msgData.Message.Msg = msg
-
-	raw, err := json.Marshal(msgData)
+func (c Client) SendMessage(ctx context.Context, msg string) error {
+	raw, err := json.Marshal(message{Text: msg})
 	if err != nil {
 		return err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", c.BaseURL+"/api/v1/chat.sendMessage", bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, "POST", strings.Join([]string{c.BaseURL, "hooks", c.HookToken}, "/"), bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Auth-Token", c.AuthToken)
-	req.Header.Set("X-User-Id", c.UserID)
 
 	client := c.HTTPClient
 	if client == nil {
-		client = &http.Client{}
+		client = http.DefaultClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {
